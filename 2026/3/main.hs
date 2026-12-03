@@ -11,8 +11,8 @@ parse input = Set.fromList
     , char == '#'
     ]
 
-solve :: Set Point -> Int
-solve trees = length
+part1 :: Set Point -> Int
+part1 trees = length
     [ ()
     | (x, y) <- Set.toList trees
     , (u, v) <- Set.toList trees
@@ -22,5 +22,21 @@ solve trees = length
     , Set.member (x, v) trees
     ]
 
+part2 :: Set Point -> Int
+part2 trees = length
+    [ ()
+    | (x, y) <- Set.toList trees
+    , (u, v) <- Set.toList trees
+    , let dx = u - x
+    , let dy = v - y
+    , dx > 0
+    , dy >= 0
+    , Set.member (x - dy, y + dx) trees
+    , Set.member (u - dy, v + dx) trees
+    ]
+
 main :: IO ()
-main = readFile "input.txt" >>= print . solve . parse
+main = do
+    trees <- parse <$> readFile "input.txt"
+    print $ part1 trees
+    print $ part2 trees

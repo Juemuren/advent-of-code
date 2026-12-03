@@ -1,1 +1,12 @@
 input.txt
+
+# Binary
+*.exe
+*.o
+
+# Haskell
+*.hi
+
+# Python
+__pycache__/
+*.pyc
