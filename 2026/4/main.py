@@ -14,7 +14,7 @@ def min_period(s: str) -> int:
     )
 
 
-def solve(text: str) -> int:
+def part1(text: str) -> int:
     return sum(
         map(
             min_period,
@@ -23,5 +23,13 @@ def solve(text: str) -> int:
     )
 
 
+def part2(text: str) -> int:
+    return min_period(
+        "".join(text.splitlines()),
+    )
+
+
 with open("input.txt") as f:
-    print(solve(f.read()))
+    text = f.read()
+    print(part1(text))
+    print(part2(text))
