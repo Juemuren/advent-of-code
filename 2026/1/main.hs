@@ -1,6 +1,6 @@
-import Data.List (sort, group, sortOn)
-import Data.Ord (Down(..))
-import qualified Data.List.NonEmpty as NonEmpty
+import Data.List (group, sort, sortOn)
+import Data.List.NonEmpty qualified as NonEmpty
+import Data.Ord (Down (..))
 
 amount :: Int
 amount = 3
@@ -9,13 +9,13 @@ type Frequency = (Integer, Int)
 
 frequencies :: [Integer] -> [Frequency]
 frequencies =
-    map (\xs -> (NonEmpty.head xs, NonEmpty.length xs))
+  map (\xs -> (NonEmpty.head xs, NonEmpty.length xs))
     . NonEmpty.group
     . sort
 
-solve :: Ord a => (Int -> a) -> String -> Integer
+solve :: (Ord a) => (Int -> a) -> String -> Integer
 solve order =
-    product
+  product
     . take amount
     . map fst
     . sortOn (order . snd)
@@ -31,6 +31,6 @@ part2 = solve id
 
 main :: IO ()
 main = do
-    s <- readFile "input.txt"
-    print $ part1 s
-    print $ part2 s
+  s <- readFile "input.txt"
+  print $ part1 s
+  print $ part2 s
