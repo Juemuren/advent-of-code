@@ -55,15 +55,15 @@ def expand(buttons: Buttons, states: States) -> States:
     )  # fmt: skip
 
 
-def reachable(buttons: Buttons) -> States:
+def iterate[T](f: Callable[[T], T], initial: T, n: int) -> T:
     return reduce(
-        lambda states, _: expand(buttons, states),
-        range(MAX),
-        frozenset({0}),
+        lambda state, _: f(state),
+        range(n),
+        initial,
     )
 
 
-def fixed_point(f, initial):
+def fixed_point[T](f: Callable[[T], T], initial: T) -> T:
     return next(
         a
         for a, b in pairwise(accumulate(
@@ -77,18 +77,18 @@ def fixed_point(f, initial):
 
 def part1(text: str) -> int:
     return sum(
-        reachable(
-            parse(text),
+        iterate(
+            partial(expand, parse(text)),
+            frozenset({0}),
+            MAX,
         )
     )
 
 
 def part2(text: str) -> int:
-    buttons = tuple(map(bounded, parse(text)))
-
     return sum(
         fixed_point(
-            partial(expand, buttons),
+            partial(expand, tuple(map(bounded, parse(text)))),
             frozenset({0}),
         )
     )
