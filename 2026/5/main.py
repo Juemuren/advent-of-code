@@ -1,11 +1,17 @@
 import re
 from collections.abc import Callable
-from functools import reduce
+from functools import partial, reduce
+from itertools import accumulate, pairwise, repeat
 
+LIMIT = 9999
 MAX = 3
 
+type Button = Callable[[int], int]
+type Buttons = tuple[Button, ...]
+type States = frozenset[int]
 
-def parse_button(button: str) -> Callable[[int], int]:
+
+def parse_button(button: str) -> Button:
     match button:
         case "oct":
             return lambda x: int(format(x, "o"))
@@ -24,27 +30,66 @@ def parse_button(button: str) -> Callable[[int], int]:
             raise ValueError(f"Unknown button: {button}")
 
 
-def reachable(buttons):
-    return reduce(
-        lambda states, _: states | frozenset(
-            f(x)
-            for x in states
-            for f in buttons
-        ),
-        range(MAX),
-        frozenset({0}),
+def parse(text: str) -> Buttons:
+    return tuple(
+        map(
+            parse_button,
+            re.findall(r"\[(.*?)\]", text),
+        )
+    )
+
+
+def bounded(f: Button) -> Button:
+    def apply(x: int) -> int:
+        y = f(x)
+        return y if y <= LIMIT else x
+
+    return apply
+
+
+def expand(buttons: Buttons, states: States) -> States:
+    return states | frozenset(
+        f(x)
+        for x in states
+        for f in buttons
     )  # fmt: skip
 
 
-def part1(text):
+def reachable(buttons: Buttons) -> States:
+    return reduce(
+        lambda states, _: expand(buttons, states),
+        range(MAX),
+        frozenset({0}),
+    )
+
+
+def fixed_point(f, initial):
+    return next(
+        a
+        for a, b in pairwise(accumulate(
+            repeat(None),
+            lambda state, _: f(state),
+            initial=initial,
+        ))
+        if a == b
+    )  # fmt: skip
+
+
+def part1(text: str) -> int:
     return sum(
         reachable(
-            tuple(
-                map(
-                    parse_button,
-                    re.findall(r"\[(.*?)\]", text),
-                )
-            )
+            parse(text),
+        )
+    )
+
+
+def part2(text: str) -> int:
+    buttons = tuple(map(bounded, parse(text)))
+
+    return sum(
+        fixed_point(
+            partial(expand, buttons),
+            frozenset({0}),
         )
     )
 
@@ -52,3 +97,4 @@ def part1(text):
 with open("input.txt") as f:
     text = f.read()
     print(part1(text))
+    print(part2(text))
