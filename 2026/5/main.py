@@ -6,7 +6,8 @@ from itertools import accumulate, pairwise, repeat
 LIMIT = 9999
 MAX = 3
 
-type Button = Callable[[int], int]
+type Endo[T] = Callable[[T], T]
+type Button = Endo[int]
 type Buttons = tuple[Button, ...]
 type States = frozenset[int]
 
@@ -55,7 +56,7 @@ def expand(buttons: Buttons, states: States) -> States:
     )  # fmt: skip
 
 
-def iterate[T](f: Callable[[T], T], initial: T, n: int) -> T:
+def iterate[T](f: Endo[T], initial: T, n: int) -> T:
     return reduce(
         lambda state, _: f(state),
         range(n),
@@ -63,7 +64,7 @@ def iterate[T](f: Callable[[T], T], initial: T, n: int) -> T:
     )
 
 
-def fixed_point[T](f: Callable[[T], T], initial: T) -> T:
+def fixed_point[T](f: Endo[T], initial: T) -> T:
     return next(
         a
         for a, b in pairwise(accumulate(
