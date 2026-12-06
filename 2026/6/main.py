@@ -1,89 +1,106 @@
-from functools import reduce
+from collections import defaultdict
+from functools import partial
+from itertools import product
 from math import isqrt
 
+type Graph = dict[int, set[int]]
+type Point = tuple[int, int]
+type Positions = dict[int, Point]
+type Distances = dict[int, int]
 
-def parse_line(line):
-    src, targets = line.split("-")
+ANCHORS = {
+    1: (47, 30),
+    2: (29, 59),
+    3: (56, 35),
+}
+ID = 2026
 
-    return tuple(
-        (int(src), int(dst))
-        for dst in targets.split(",")
-    )
+
+def parse(text: str) -> Graph:
+    graph: Graph = defaultdict(set)
+
+    for line in filter(str.strip, text.splitlines()):
+        src, targets = line.split("-")
+        a = int(src)
+
+        for b in map(int, targets.split(",")):
+            graph[a].add(b)
+            graph[b].add(a)
+
+    return dict(graph)
 
 
-def parse(text):
-    return tuple(
-        edge
-        for edges in map(parse_line, text.strip().splitlines())
-        for edge in edges
-    )
+def bfs(graph: Graph, start: int) -> Distances:
+    distances: Distances = {}
+    frontier, depth = {start}, 0
 
-def add_edge(graph, edge):
-    a, b = edge
+    while frontier:
+        distances.update(dict.fromkeys(frontier, depth))
+        frontier = {
+            v
+            for u in frontier
+            for v in graph[u]
+        } - distances.keys()  # fmt: skip
+        depth += 1
+
+    return distances
+
+
+def locate(graph: Graph) -> Positions:
+    m = isqrt(len(graph)) - 1
+    corners = [
+        v
+        for v, ns in graph.items()
+        if len(ns) == 2
+    ]  # fmt: skip
+
+    da = bfs(graph, corners[0])
+    db = bfs(graph, next(
+        v
+        for v in corners
+        if da[v] == m)
+    )  # fmt: skip
 
     return {
-        **graph,
-        a: graph.get(a, frozenset()) | {b},
-        b: graph.get(b, frozenset()) | {a}
-    }
+        v: ((a - db[v] + m) // 2, (a + db[v] - m) // 2)
+        for v, a in da.items()
+    }  # fmt: skip
 
 
-def build_graph(edges):
-    return reduce(add_edge, edges, {})
+def part1(text: str) -> int:
+    positions = locate(parse(text))
+    mid = isqrt(len(positions)) // 2
 
-def bfs(graph, start):
+    return next(
+        v
+        for v, p in positions.items()
+        if p == (mid, mid)
+    )  # fmt: skip
 
-    def visit(frontier, distances, depth):
-        if not frontier:
-            return distances
 
-        updated = {
-            **distances,
-            **dict.fromkeys(frontier, depth)
-        }
+def part2(text: str) -> Point:
+    positions = locate(parse(text))
+    ox, oy = positions[1]
+    ax, ay = ANCHORS[1]
 
-        next_frontier = frozenset(
-            neighbor
-            for node in frontier
-            for neighbor in graph[node]
-            if neighbor not in updated
-        )
+    def transform(p: Point, i: int, sx: int, sy: int) -> Point:
+        d = p[0] - ox, p[1] - oy
+        return ax + sx * d[i], ay + sy * d[1 - i]
 
-        return visit(
-            next_frontier,
-            updated,
-            depth + 1
-        )
+    candidates = (
+        partial(transform, i=i, sx=sx, sy=sy)
+        for i, sx, sy in product((0, 1), (-1, 1), (-1, 1))
+    )  # fmt: skip
 
-    return visit(frozenset({start}), {}, 0)
+    valid = next(
+        f for f in candidates
+        if all(f(positions[v]) == p for v, p in ANCHORS.items())
+    )  # fmt: skip
 
-def find_center(graph):
-    if len(graph) == 1:
-        return next(iter(graph))
+    return valid(positions[ID])
 
-    n = isqrt(len(graph))
-
-    corners = filter(
-        lambda node: len(graph[node]) == 2,
-        graph
-    )
-
-    distances = tuple(
-        bfs(graph, node) for node in corners
-    )
-
-    return next(filter(
-        lambda node: all(
-            d[node] == n - 1
-            for d in distances
-        ),
-        graph
-    ))
-
-def part1(text):
-    return find_center(build_graph(parse(text)))
 
 with open("input.txt") as f:
     text = f.read()
     print(part1(text))
-    # print(part2(text))
+    print("{},{}".format(*part2(text)))
