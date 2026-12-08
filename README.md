@@ -2,4 +2,7 @@
 
 The directory structure is `year/day`.
 
-Put the `input.txt` into the corresponding folder, then run `main.ext` file.
+Place `input.txt` in the corresponding folder, then run:
+
+- For `main.py`: `python main.py`
+- For `main.hs`: `runghc main.hs`
