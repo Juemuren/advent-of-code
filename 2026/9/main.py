@@ -2,6 +2,8 @@ from collections import deque
 from collections.abc import Callable
 from typing import Literal
 
+# Domain types
+
 type Board = tuple[str, ...]
 type Position = tuple[int, int]
 type Direction = Literal["U", "D", "L", "R"]
@@ -10,6 +12,9 @@ type Edge = tuple[Position, Position]
 type Edges = frozenset[Edge]
 type State = tuple[Edges, Edges]
 type Graph = dict[Position, Edges]
+
+
+# Constants
 
 SHAPES: dict[str, Shape] = {
     "|": frozenset(("U", "D")),
@@ -25,6 +30,7 @@ TILES = {
     shape: tile
     for tile, shape in SHAPES.items()
 }  # fmt: skip
+
 COSTS = dict(
     zip(
         "|-F7LJ",
@@ -33,11 +39,14 @@ COSTS = dict(
 )
 
 DIRECTIONS: tuple[tuple[int, int, Direction, Direction], ...] = (
-    (-1, 0, "U", "D"),
-    (1, 0, "D", "U"),
-    (0, -1, "L", "R"),
-    (0, 1, "R", "L"),
-)
+    (-1,  0, "U", "D"),
+    ( 1,  0, "D", "U"),
+    ( 0, -1, "L", "R"),
+    ( 0,  1, "R", "L"),
+)  # fmt: skip
+
+
+# Board utilities
 
 
 def parse(text: str) -> Board:
@@ -46,6 +55,24 @@ def parse(text: str) -> Board:
 
 def get(board: Board, r: int, c: int) -> str:
     return board[r][c] if 0 <= r < len(board) and 0 <= c < len(board[0]) else "#"
+
+
+def print_time(board: Board) -> int:
+    return sum(
+        COSTS.get(tile, 0) * (1 + r + 1000 * c)
+        for r, row in enumerate(board)
+        for c, tile in enumerate(row)
+    )
+
+
+def fixed_point[T](f: Callable[[T], T], state: T) -> T:
+    while (result := f(state)) != state:
+        state = result
+
+    return state
+
+
+# Local deduction
 
 
 def candidates(board: Board, r: int, c: int) -> tuple[str, ...]:
@@ -71,31 +98,16 @@ def deduce(board: Board, r: int, c: int) -> str:
 
 def step(board: Board) -> Board:
     return tuple(
-        "".join(deduce(board, r, c)
-        for c in range(len(row)))
+        "".join(deduce(board, r, c) for c in range(len(row)))
         for r, row in enumerate(board)
-    )  # fmt: skip
-
-
-def fixed_point[T](f: Callable[[T], T], state: T) -> T:
-    while (result := f(state)) != state:
-        state = result
-    return state
-
-
-def print_time(board: Board) -> int:
-    return sum(
-        COSTS.get(tile, 0) * (1 + r + 1000 * c)
-        for r, row in enumerate(board)
-        for c, tile in enumerate(row)
     )
 
 
-def part1(text: str) -> int:
-    return print_time(fixed_point(step, parse(text)))
+def solve_board(board: Board) -> Board:
+    return fixed_point(step, board)
 
 
-# Part 2
+# Graph construction
 
 
 def edge(a: Position, b: Position) -> Edge:
@@ -119,30 +131,62 @@ def build_graph(board: Board) -> Graph:
     }
 
 
+def tile_edges(p: Position, tile: str) -> Edges:
+    r, c = p
+
+    return frozenset(
+        edge(p, (r + dr, c + dc))
+        for dr, dc, direction, _ in DIRECTIONS
+        if direction in SHAPES[tile]
+    )
+
+
 def initial_state(board: Board, graph: Graph) -> State:
-    required = frozenset(
-        edge((r, c), (r + dr, c + dc))
+    known = {
+        (r, c): tile_edges((r, c), board[r][c])
         for r, c in graph
         if board[r][c] != "."
-        for dr, dc, direction, _ in DIRECTIONS
-        if direction in SHAPES[board[r][c]]
-    )
+    }  # fmt: skip
+
+    required = frozenset(
+        e
+        for edges in known.values()
+        for e in edges
+    )  # fmt: skip
 
     possible = frozenset(
         e
-        for p, edges in graph.items()
+        for edges in graph.values()
         for e in edges
         if all(
-            board[r][c] == "."
-            or any(
-                edge((r, c), (r + dr, c + dc)) == e and direction in SHAPES[board[r][c]]
-                for dr, dc, direction, _ in DIRECTIONS
-            )
-            for r, c in e
+            p not in known or e in known[p]
+            for p in e
         )
-    )
+    )  # fmt: skip
 
     return required, possible
+
+
+def restore(board: Board, required: Edges) -> Board:
+    def tile(r: int, c: int) -> str:
+        if board[r][c] == "#":
+            return "#"
+
+        shape: Shape = frozenset(
+            direction
+            for dr, dc, direction, _ in DIRECTIONS
+            if edge((r, c), (r + dr, c + dc)) in required
+        )
+
+        return TILES[shape]
+
+    return tuple(
+        "".join(tile(r, c) for c in range(len(row)))
+        for r, row in enumerate(board)
+    )  # fmt: skip
+
+
+# Constraint propagation
 
 
 def propagate(graph: Graph, state: State) -> State | None:
@@ -172,6 +216,9 @@ def propagate(graph: Graph, state: State) -> State | None:
             queue.extend(other(e, p) for e in added)
 
     return frozenset(required), frozenset(possible)
+
+
+# Cycle constraints
 
 
 def walk(
@@ -204,7 +251,7 @@ def prevent_subcycles(graph: Graph, state: State) -> State | None:
     remaining = set(graph)
     forbidden: set[Edge] = set()
 
-    # First traverse open paths from their endpoints.
+    # Traverse open paths from their endpoints.
     for p in graph:
         if p not in remaining or len(graph[p] & required) != 1:
             continue
@@ -218,7 +265,7 @@ def prevent_subcycles(graph: Graph, state: State) -> State | None:
             if closing not in required:
                 forbidden.add(closing)
 
-    # Remaining degree-two components are closed cycles.
+    # Remaining nontrivial components are closed cycles.
     while remaining:
         p = next(iter(remaining))
 
@@ -245,10 +292,13 @@ def reduce_state(graph: Graph, state: State) -> State | None:
 
         reduced = prevent_subcycles(graph, propagated)
 
-        if reduced is None or reduced == state:
+        if reduced is None or reduced == propagated:
             return reduced
 
         state = reduced
+
+
+# Backtracking search
 
 
 def select_edge(graph: Graph, state: State) -> Edge:
@@ -293,31 +343,24 @@ def search(graph: Graph, initial: State) -> Edges:
     raise ValueError("No valid circuit found")
 
 
-def restore(board: Board, required: Edges) -> Board:
-    def tile(r: int, c: int) -> str:
-        if board[r][c] == "#":
-            return "#"
-
-        shape: Shape = frozenset(
-            direction
-            for dr, dc, direction, _ in DIRECTIONS
-            if edge((r, c), (r + dr, c + dc)) in required
-        )
-
-        return TILES[shape]
-
-    return tuple(
-        "".join(tile(r, c) for c in range(len(row))) for r, row in enumerate(board)
-    )
-
-
-def part2(text: str) -> int:
-    board = fixed_point(step, parse(text))
+def solve_circuit(board: Board) -> Board:
+    board = solve_board(board)
     graph = build_graph(board)
     state = initial_state(board, graph)
     required = search(graph, state)
 
-    return print_time(restore(board, required))
+    return restore(board, required)
+
+
+# Puzzle solutions
+
+
+def part1(text: str) -> int:
+    return print_time(solve_board(parse(text)))
+
+
+def part2(text: str) -> int:
+    return print_time(solve_circuit(parse(text)))
 
 
 with open("input.txt") as f:
