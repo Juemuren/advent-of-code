@@ -1,11 +1,12 @@
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Iterable, Sequence
 from typing import Literal
 
 # Domain types
 
 
 type Board = tuple[str, ...]
+type Grid = Sequence[Sequence[str]]
 type Position = tuple[int, int]
 type Direction = Literal["U", "D", "L", "R"]
 type Shape = frozenset[Direction]
@@ -55,8 +56,12 @@ def parse(text: str) -> Board:
     return tuple(text.strip().splitlines())
 
 
-def get(board: Board, r: int, c: int) -> str:
-    return board[r][c] if 0 <= r < len(board) and 0 <= c < len(board[0]) else "#"
+def get(board: Grid, r: int, c: int) -> str:
+    return (
+        board[r][c]
+        if 0 <= r < len(board) and 0 <= c < len(board[r])
+        else "#"
+    )  # fmt: skip
 
 
 def print_time(board: Board) -> int:
@@ -67,46 +72,57 @@ def print_time(board: Board) -> int:
     )
 
 
-def fixed_point[T](f: Callable[[T], T], state: T) -> T:
-    while (result := f(state)) != state:
-        state = result
-
-    return state
-
-
 # Local deduction
 
 
-def candidates(board: Board, r: int, c: int) -> tuple[str, ...]:
+def candidates(board: Grid, r: int, c: int) -> tuple[str, ...]:
+    constraints = tuple(
+        (direction, opposite in SHAPES[neighbor])
+        for dr, dc, direction, opposite in DIRECTIONS
+        if (neighbor := get(board, r + dr, c + dc)) != "."
+    )
+
     return tuple(
         tile
         for tile, shape in SHAPES.items()
         if tile != "#"
         and all(
-            (neighbor := get(board, r + dr, c + dc)) == "."
-            or (direction in shape) == (opposite in SHAPES[neighbor])
-            for dr, dc, direction, opposite in DIRECTIONS
+            (direction in shape) == connected
+            for direction, connected in constraints
         )
-    )
-
-
-def deduce(board: Board, r: int, c: int) -> str:
-    if board[r][c] != ".":
-        return board[r][c]
-
-    possible = candidates(board, r, c)
-    return possible[0] if len(possible) == 1 else "."
-
-
-def step(board: Board) -> Board:
-    return tuple(
-        "".join(deduce(board, r, c) for c in range(len(row)))
-        for r, row in enumerate(board)
-    )
+    )  # fmt: skip
 
 
 def solve_board(board: Board) -> Board:
-    return fixed_point(step, board)
+    cells = [list(row) for row in board]
+
+    queue = deque(
+        (r, c)
+        for r, row in enumerate(board)
+        for c, tile in enumerate(row)
+        if tile == "."
+    )
+
+    while queue:
+        r, c = queue.popleft()
+
+        if cells[r][c] != ".":
+            continue
+
+        possible = candidates(cells, r, c)
+
+        if len(possible) != 1:
+            continue
+
+        cells[r][c] = possible[0]
+
+        queue.extend(
+            (r + dr, c + dc)
+            for dr, dc, _, _ in DIRECTIONS
+            if get(cells, r + dr, c + dc) == "."
+        )
+
+    return tuple(map("".join, cells))
 
 
 # Graph construction
@@ -150,16 +166,12 @@ def initial_state(board: Board, graph: Graph) -> State:
         if board[r][c] != "."
     }  # fmt: skip
 
-    required = frozenset(
-        e
-        for edges in known.values()
-        for e in edges
-    )  # fmt: skip
+    required = frozenset().union(*known.values())
+    all_edges = frozenset().union(*graph.values())
 
     possible = frozenset(
         e
-        for edges in graph.values()
-        for e in edges
+        for e in all_edges
         if all(
             p not in known or e in known[p]
             for p in e
@@ -191,13 +203,17 @@ def restore(board: Board, required: Edges) -> Board:
 # Constraint propagation
 
 
-def propagate(graph: Graph, state: State) -> State | None:
+def propagate(
+    graph: Graph,
+    state: State,
+    seeds: Iterable[Position] | None = None,
+) -> State | None:
     required, possible = map(set, state)
 
     if not required <= possible:
         return None
 
-    queue = deque(graph)
+    queue = deque(graph if seeds is None else seeds)
 
     while queue:
         p = queue.popleft()
@@ -264,7 +280,7 @@ def prevent_subcycles(graph: Graph, state: State) -> State | None:
         if len(path) < len(graph):
             closing = edge(path[0], path[-1])
 
-            if closing not in required:
+            if closing in possible and closing not in required:
                 forbidden.add(closing)
 
     # Remaining nontrivial components are closed cycles.
@@ -285,9 +301,13 @@ def prevent_subcycles(graph: Graph, state: State) -> State | None:
     return required, possible - forbidden
 
 
-def reduce_state(graph: Graph, state: State) -> State | None:
+def reduce_state(
+    graph: Graph,
+    state: State,
+    seeds: Iterable[Position] | None = None,
+) -> State | None:
     while True:
-        propagated = propagate(graph, state)
+        propagated = propagate(graph, state, seeds)
 
         if propagated is None:
             return None
@@ -296,6 +316,12 @@ def reduce_state(graph: Graph, state: State) -> State | None:
 
         if reduced is None or reduced == propagated:
             return reduced
+
+        seeds = {
+            p
+            for e in propagated[1] - reduced[1]
+            for p in e
+        }  # fmt: skip
 
         state = reduced
 
@@ -307,23 +333,26 @@ def select_edge(graph: Graph, state: State) -> Edge:
     required, possible = state
     unknown = possible - required
 
-    p = min(
-        (p for p in graph if graph[p] & unknown),
-        key=lambda p: (
-            len(graph[p] & unknown),
-            -len(graph[p] & required),
+    _, _, _, choices = min(
+        (
+            len(choices),
+            -len(edges & required),
             p,
-        ),
+            choices,
+        )
+        for p, edges in graph.items()
+        if (choices := edges & unknown)
     )
 
-    return min(graph[p] & unknown)
+    return min(choices)
 
 
 def search(graph: Graph, initial: State) -> Edges:
-    stack = [initial]
+    stack: list[tuple[State, Iterable[Position] | None]] = [(initial, None)]
 
     while stack:
-        state = reduce_state(graph, stack.pop())
+        current, seeds = stack.pop()
+        state = reduce_state(graph, current, seeds)
 
         if state is None:
             continue
@@ -337,8 +366,8 @@ def search(graph: Graph, initial: State) -> Edges:
 
         stack.extend(
             (
-                (required, possible - {e}),
-                (required | {e}, possible),
+                ((required, possible - {e}), e),
+                ((required | {e}, possible), e),
             )
         )
 
@@ -346,7 +375,6 @@ def search(graph: Graph, initial: State) -> Edges:
 
 
 def solve_circuit(board: Board) -> Board:
-    board = solve_board(board)
     graph = build_graph(board)
     state = initial_state(board, graph)
     required = search(graph, state)
