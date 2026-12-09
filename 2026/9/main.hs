@@ -1,11 +1,14 @@
+{-# LANGUAGE BangPatterns #-}
+
 import Control.Applicative ((<|>))
 import Control.Monad (guard)
+import Data.Array (Array, array, assocs, bounds, listArray, (!), (//))
 import Data.Char (isSpace)
-import Data.List (dropWhileEnd, minimumBy)
+import Data.List (dropWhileEnd, foldl', minimumBy)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as M
 import Data.Ord (comparing)
-import Data.Sequence (Seq, ViewL (..), (><))
+import Data.Sequence (ViewL (..), (><))
 import Data.Sequence qualified as Q
 import Data.Set (Set)
 import Data.Set qualified as S
@@ -14,8 +17,10 @@ import Data.Set qualified as S
 
 type Position = (Int, Int)
 
+type Board = Array Position Tile
+
 data Direction = U | D | L | R
-  deriving (Eq, Ord, Show, Enum, Bounded)
+  deriving (Eq, Ord, Show)
 
 data Tile
   = Vertical
@@ -26,18 +31,19 @@ data Tile
   | UpLeft
   | Wall
   | Unknown
-  deriving (Eq, Ord, Show)
+  deriving (Eq, Show)
 
-type Shape = Set Direction
+type Shape = [Direction]
 
-type Board = Map Position Tile
-
-data Edge = Edge !Position !Position
-  deriving (Eq, Ord, Show)
+type Edge = (Position, Position)
 
 type Edges = Set Edge
 
-type Graph = Map Position Edges
+data Graph = Graph
+  { vertices :: ![Position],
+    adjacent :: !(Array Position [(Edge, Position)]),
+    vertexCount :: !Int
+  }
 
 data State = State
   { required :: !Edges,
@@ -58,19 +64,16 @@ pipes =
   ]
 
 directions :: [Direction]
-directions = [minBound .. maxBound]
+directions = [U, D, L, R]
 
 shape :: Tile -> Shape
-shape Vertical = S.fromList [U, D]
-shape Horizontal = S.fromList [L, R]
-shape DownRight = S.fromList [D, R]
-shape DownLeft = S.fromList [D, L]
-shape UpRight = S.fromList [U, R]
-shape UpLeft = S.fromList [U, L]
-shape _ = S.empty
-
-tiles :: Map Shape Tile
-tiles = M.fromList [(shape t, t) | t <- pipes]
+shape Vertical = [U, D]
+shape Horizontal = [L, R]
+shape DownRight = [D, R]
+shape DownLeft = [D, L]
+shape UpRight = [U, R]
+shape UpLeft = [U, L]
+shape _ = []
 
 cost :: Tile -> Int
 cost Vertical = 2
@@ -94,7 +97,8 @@ move (r, c) L = (r, c - 1)
 move (r, c) R = (r, c + 1)
 
 neighbors :: Position -> [(Direction, Position)]
-neighbors p = [(d, move p d) | d <- directions]
+neighbors p =
+  [(d, move p d) | d <- directions]
 
 -- Board utilities
 
@@ -111,285 +115,384 @@ decode c = error $ "Invalid tile: " ++ [c]
 
 parse :: String -> Board
 parse text =
-  M.fromList
-    [ ((r, c), decode ch)
-    | (r, row) <- zip [0 ..] (lines trimmed),
-      (c, ch) <- zip [0 ..] row
-    ]
+  listArray ((-1, -1), (h, w)) $
+    border ++ concatMap pad rows ++ border
   where
-    trimmed = dropWhileEnd isSpace (dropWhile isSpace text)
+    rows =
+      lines $
+        dropWhileEnd isSpace $
+          dropWhile isSpace text
 
-get :: Board -> Position -> Tile
-get board p = M.findWithDefault Wall p board
+    h = length rows
+    w = maximum (0 : map length rows)
+
+    border = replicate (w + 2) Wall
+
+    pad row =
+      [Wall]
+        ++ map decode row
+        ++ replicate (w - length row + 1) Wall
 
 printTime :: Board -> Int
-printTime = M.foldlWithKey' step 0
+printTime = foldl' step 0 . assocs
   where
-    step acc (r, c) t =
+    step !acc ((r, c), t) =
       acc + cost t * (1 + r + 1000 * c)
 
 -- Local deduction
 
-candidates :: Board -> Position -> [Tile]
-candidates board p = filter compatible pipes
+candidates :: (Position -> Tile) -> Position -> [Tile]
+candidates get p = filter compatible pipes
   where
     constraints =
-      [ (d, opposite d `S.member` shape t)
+      [ (d, opposite d `elem` shape t)
       | (d, q) <- neighbors p,
-        let t = get board q,
+        let t = get q,
         t /= Unknown
       ]
 
     compatible t =
-      all
-        ( \(d, connected) ->
-            (d `S.member` shape t) == connected
-        )
-        constraints
+      let ds = shape t
+       in all
+            ( \(d, connected) ->
+                (d `elem` ds) == connected
+            )
+            constraints
 
 solveBoard :: Board -> Board
-solveBoard board = go board initialQueue
+solveBoard board =
+  board // M.toList (go M.empty initialQueue)
   where
     initialQueue =
-      Q.fromList $ M.keys $ M.filter (== Unknown) board
+      Q.fromList
+        [ p
+        | (p, t) <- assocs board,
+          t == Unknown
+        ]
 
-    go :: Board -> Seq Position -> Board
-    go b queue =
+    get :: Map Position Tile -> Position -> Tile
+    get changes p =
+      M.findWithDefault (board ! p) p changes
+
+    go !changes queue =
       case Q.viewl queue of
-        EmptyL -> b
+        EmptyL -> changes
         p :< rest
-          | get b p /= Unknown ->
-              go b rest
+          | get changes p /= Unknown ->
+              go changes rest
           | otherwise ->
-              case candidates b p of
+              case candidates (get changes) p of
                 [t] ->
-                  let b' = M.insert p t b
+                  let changes' = M.insert p t changes
 
                       next =
                         Q.fromList
                           [ q
                           | (_, q) <- neighbors p,
-                            get b' q == Unknown
+                            get changes' q == Unknown
                           ]
-                   in go b' (rest >< next)
-                _ -> go b rest
+                   in go changes' (rest >< next)
+                _ -> go changes rest
 
 -- Graph construction
 
 edge :: Position -> Position -> Edge
-edge a b = Edge (min a b) (max a b)
+edge a b
+  | a < b = (a, b)
+  | otherwise = (b, a)
 
 endpoints :: Edge -> [Position]
-endpoints (Edge a b) = [a, b]
-
-other :: Edge -> Position -> Position
-other (Edge a b) p
-  | p == a = b
-  | otherwise = a
+endpoints (a, b) = [a, b]
 
 buildGraph :: Board -> Graph
-buildGraph board =
-  M.mapWithKey incidentEdges $
-    M.filter (/= Wall) board
+buildGraph board = Graph vs adj (length vs)
   where
-    incidentEdges p _ =
-      S.fromList
-        [ edge p q
-        | (_, q) <- neighbors p,
-          get board q /= Wall
+    entries = assocs board
+
+    vs =
+      [ p
+      | (p, t) <- entries,
+        t /= Wall
+      ]
+
+    incident p =
+      [ (edge p q, q)
+      | (_, q) <- neighbors p,
+        board ! q /= Wall
+      ]
+
+    adj =
+      array
+        (bounds board)
+        [ (p, if t == Wall then [] else incident p)
+        | (p, t) <- entries
         ]
 
 tileEdges :: Position -> Tile -> Edges
 tileEdges p t =
   S.fromList
     [ edge p (move p d)
-    | d <- S.toList (shape t)
+    | d <- shape t
     ]
 
 initialState :: Board -> Graph -> State
 initialState board graph = State req poss
   where
     known =
-      M.fromList
-        [ (p, tileEdges p t)
-        | p <- M.keys graph,
-          let t = get board p,
-          t /= Unknown
+      [ (p, tileEdges p t)
+      | p <- vertices graph,
+        let t = board ! p,
+        t /= Unknown
+      ]
+
+    req = S.unions (map snd known)
+
+    allEdges =
+      S.fromList
+        [ e
+        | p <- vertices graph,
+          (e, q) <- adjacent graph ! p,
+          p < q
         ]
 
-    req = S.unions (M.elems known)
+    forbidden =
+      S.fromList
+        [ e
+        | (p, es) <- known,
+          (e, _) <- adjacent graph ! p,
+          S.notMember e es
+        ]
 
-    allEdges = S.unions (M.elems graph)
-
-    allowed e p =
-      maybe True (S.member e) (M.lookup p known)
-
-    poss =
-      S.filter
-        (\e -> all (allowed e) (endpoints e))
-        allEdges
+    poss = allEdges S.\\ forbidden
 
 restore :: Board -> Edges -> Maybe Board
-restore board req = M.traverseWithKey restoreTile board
+restore board req = do
+  updates <- traverse restoreTile nonWalls
+  pure (board // updates)
   where
-    restoreTile _ Wall = Just Wall
-    restoreTile p _ =
-      M.lookup restoredShape tiles
+    nonWalls =
+      [ p
+      | (p, t) <- assocs board,
+        t /= Wall
+      ]
+
+    restoreTile p =
+      case filter ((== ds) . shape) pipes of
+        [t] -> Just (p, t)
+        _ -> Nothing
       where
-        restoredShape =
-          S.fromList
-            [ d
-            | (d, q) <- neighbors p,
-              edge p q `S.member` req
-            ]
+        ds =
+          [ d
+          | (d, q) <- neighbors p,
+            S.member (edge p q) req
+          ]
 
 -- Constraint propagation
 
+data Incident = Incident
+  { mustCount :: !Int,
+    mayCount :: !Int,
+    undecided :: ![(Edge, Position)]
+  }
+
+classify :: State -> [(Edge, Position)] -> Incident
+classify (State req poss) =
+  foldl' step (Incident 0 0 [])
+  where
+    step (Incident must may unknown) entry@(e, _)
+      | S.member e req =
+          Incident (must + 1) (may + 1) unknown
+      | S.member e poss =
+          Incident must (may + 1) (entry : unknown)
+      | otherwise =
+          Incident must may unknown
+
 propagate :: Graph -> State -> [Position] -> Maybe State
-propagate graph initial seeds = do
-  guard (required initial `S.isSubsetOf` possible initial)
+propagate graph initial seeds =
   go initial (Q.fromList seeds)
   where
-    go :: State -> Seq Position -> Maybe State
-    go state queue =
+    adj = adjacent graph
+
+    go !state queue =
       case Q.viewl queue of
         EmptyL -> Just state
-        p :< rest -> do
+        p :< rest ->
           let State req poss = state
 
-              incident = graph M.! p
+              Incident must may unknown =
+                classify state (adj ! p)
 
-              must = incident `S.intersection` req
-              may = incident `S.intersection` poss
-
-              undecided = may S.\\ must
-
-              enqueue es =
-                rest
-                  >< Q.fromList
-                    [ other e p
-                    | e <- S.toList es
-                    ]
-
-          guard (S.size must <= 2)
-          guard (S.size may >= 2)
-
-          if S.size must == 2
-            then
-              go
-                (State req (poss S.\\ undecided))
-                (enqueue undecided)
-            else
-              if S.size may == 2
+              next =
+                rest >< Q.fromList (map snd unknown)
+           in if must > 2 || may < 2
                 then
-                  go
-                    (State (req `S.union` undecided) poss)
-                    (enqueue undecided)
+                  Nothing
                 else
-                  go state rest
+                  if null unknown
+                    then
+                      go state rest
+                    else
+                      if must == 2
+                        then
+                          let poss' =
+                                foldl'
+                                  (\es (e, _) -> S.delete e es)
+                                  poss
+                                  unknown
+                           in go (State req poss') next
+                        else
+                          if may == 2
+                            then
+                              let req' =
+                                    foldl'
+                                      (\es (e, _) -> S.insert e es)
+                                      req
+                                      unknown
+                               in go (State req' poss) next
+                            else
+                              go state rest
 
 -- Cycle constraints
 
-components :: Graph -> Edges -> [Set Position]
-components graph req = go (M.keysSet graph)
+requiredNeighbors :: Graph -> Edges -> Position -> [Position]
+requiredNeighbors graph req p =
+  [ q
+  | (e, q) <- adjacent graph ! p,
+    S.member e req
+  ]
+
+walk ::
+  (Position -> [Position]) ->
+  Set Position ->
+  Position ->
+  (Position, Int, Set Position)
+walk next remaining start =
+  go Nothing start 0 remaining
   where
-    adjacent p =
-      [ other e p
-      | e <-
-          S.toList $
-            (graph M.! p) `S.intersection` req
+    go previous p !count !unvisited =
+      let unvisited' = S.delete p unvisited
+          count' = count + 1
+       in case filter ((/= previous) . Just) (next p) of
+            q : _
+              | q /= start ->
+                  go (Just p) q count' unvisited'
+            _ ->
+              (p, count', unvisited')
+
+requiredAdjacency :: Graph -> Edges -> Array Position [Position]
+requiredAdjacency graph req =
+  fmap (map snd . filter isRequired) (adjacent graph)
+  where
+    isRequired (e, _) = S.member e req
+
+preventSubcycles :: Graph -> State -> Maybe Edges
+preventSubcycles graph (State req poss) = do
+  let (remaining, forbidden) =
+        foldl'
+          inspectPath
+          (active, S.empty)
+          pathEnds
+
+  checkCycles remaining
+
+  pure forbidden
+  where
+    total = vertexCount graph
+
+    adj = requiredAdjacency graph req
+
+    next p = adj ! p
+
+    degrees =
+      [ (p, length (next p))
+      | p <- vertices graph
       ]
 
-    flood :: Set Position -> [Position] -> Set Position
-    flood seen [] = seen
-    flood seen (p : rest)
-      | p `S.member` seen =
-          flood seen rest
+    active =
+      S.fromDistinctAscList
+        [ p
+        | (p, d) <- degrees,
+          d > 0
+        ]
+
+    pathEnds =
+      [ p
+      | (p, d) <- degrees,
+        d == 1
+      ]
+
+    inspectPath (!remaining, !forbidden) p
+      | S.notMember p remaining =
+          (remaining, forbidden)
       | otherwise =
-          flood
-            (S.insert p seen)
-            (adjacent p ++ rest)
+          let (q, count, remaining') =
+                walk next remaining p
 
-    go remaining =
-      case S.lookupMin remaining of
-        Nothing -> []
-        Just p ->
-          let component = flood S.empty [p]
-           in component : go (remaining S.\\ component)
+              closing = edge p q
 
-preventSubcycles :: Graph -> State -> Maybe State
-preventSubcycles graph state = do
-  forbidden <- S.unions <$> traverse inspect comps
+              forbidden'
+                | count < total,
+                  S.member closing poss,
+                  S.notMember closing req =
+                    S.insert closing forbidden
+                | otherwise =
+                    forbidden
+           in (remaining', forbidden')
 
-  pure
-    state
-      { possible = poss S.\\ forbidden
-      }
-  where
-    req = required state
-    poss = possible state
-
-    total = M.size graph
-
-    comps = components graph req
-
-    degree p =
-      S.size $ (graph M.! p) `S.intersection` req
-
-    inspect component
-      | S.size component == 1 =
-          Just S.empty
+    checkCycles remaining
+      | S.null remaining = Just ()
       | otherwise =
-          case filter ((== 1) . degree) (S.toList component) of
-            -- Closed cycle
-            [] -> do
-              guard (S.size component == total)
-              pure S.empty
+          let p = S.findMin remaining
 
-            -- Open path
-            [a, b]
-              | S.size component < total ->
-                  pure $ S.singleton (edge a b)
-              | otherwise ->
-                  Just S.empty
-            -- Invalid component
-            _ -> Nothing
+              (_, count, remaining') =
+                walk next remaining p
+           in do
+                guard (count == total)
+                checkCycles remaining'
 
-reduceState :: Graph -> State -> [Position] -> Maybe State
-reduceState graph state seeds = do
+reduceState ::
+  Graph ->
+  Int ->
+  State ->
+  [Position] ->
+  Maybe State
+reduceState graph checkedCount state seeds = do
   propagated <- propagate graph state seeds
-  reduced <- preventSubcycles graph propagated
 
-  if reduced == propagated
+  let count = S.size (required propagated)
+
+  if count == checkedCount
     then
-      pure reduced
-    else
-      let removed =
-            possible propagated S.\\ possible reduced
+      pure propagated
+    else do
+      forbidden <- preventSubcycles graph propagated
 
-          nextSeeds =
-            S.toList $
-              S.fromList $
-                concatMap endpoints (S.toList removed)
-       in reduceState graph reduced nextSeeds
+      if S.null forbidden
+        then
+          pure propagated
+        else
+          let reduced =
+                propagated
+                  { possible =
+                      possible propagated S.\\ forbidden
+                  }
+
+              affected =
+                concatMap endpoints (S.toList forbidden)
+           in reduceState graph count reduced affected
 
 -- Backtracking search
 
 selectEdge :: Graph -> State -> Edge
-selectEdge graph (State req poss) =
-  S.findMin choices
+selectEdge graph state =
+  minimum choices
   where
-    unknown = poss S.\\ req
-
     options =
-      [ ( S.size es,
-          negate $ S.size (incident `S.intersection` req),
-          p,
-          es
-        )
-      | (p, incident) <- M.toList graph,
-        let es = incident `S.intersection` unknown,
-        not (S.null es)
+      [ (length unknown, negate must, p, map fst unknown)
+      | p <- vertices graph,
+        let Incident must _ unknown =
+              classify state (adjacent graph ! p),
+        not (null unknown)
       ]
 
     (_, _, _, choices) =
@@ -398,32 +501,26 @@ selectEdge graph (State req poss) =
         options
 
 search :: Graph -> State -> Maybe Edges
-search graph initial =
-  go initial (M.keys graph)
+search graph initial = do
+  guard (required initial `S.isSubsetOf` possible initial)
+  go (-1) initial (vertices graph)
   where
-    go current seeds = do
+    go checkedCount current seeds = do
       state@(State req poss) <-
-        reduceState graph current seeds
+        reduceState graph checkedCount current seeds
 
       if req == poss
         then
           pure req
         else
           let e = selectEdge graph state
-
               nextSeeds = endpoints e
+              count = S.size req
 
-              include =
-                State
-                  (S.insert e req)
-                  poss
-
-              exclude =
-                State
-                  req
-                  (S.delete e poss)
-           in go include nextSeeds
-                <|> go exclude nextSeeds
+              include = State (S.insert e req) poss
+              exclude = State req (S.delete e poss)
+           in go count include nextSeeds
+                <|> go count exclude nextSeeds
 
 solveCircuit :: Board -> Maybe Board
 solveCircuit board = do
@@ -431,23 +528,22 @@ solveCircuit board = do
       state = initialState board graph
 
   req <- search graph state
-
   restore board req
 
 -- Puzzle solutions
 
-part1 :: String -> Int
-part1 = printTime . solveBoard . parse
+part1 :: Board -> Int
+part1 = printTime . solveBoard
 
-part2 :: String -> Maybe Int
-part2 = fmap printTime . solveCircuit . parse
+part2 :: Board -> Maybe Int
+part2 = fmap printTime . solveCircuit
 
 main :: IO ()
 main = do
-  text <- readFile "input.txt"
+  board <- parse <$> readFile "input.txt"
 
-  print (part1 text)
+  print (part1 board)
 
-  case part2 text of
+  case part2 board of
     Just result -> print result
     Nothing -> error "No valid circuit found"
