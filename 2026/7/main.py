@@ -3,6 +3,7 @@ from typing import Final
 
 # Domain types
 
+
 type Name = str
 type Point = tuple[Fraction, Fraction]
 type Coefficients = dict[Name, Fraction]
@@ -11,7 +12,9 @@ type Input = tuple[Equation, ...]
 type Basis = dict[Name, Equation]
 type Solution = dict[Name, Point]
 
+
 # Constants
+
 
 ZERO: Final[Fraction] = Fraction(0)
 ONE: Final[Fraction] = Fraction(1)
@@ -21,6 +24,7 @@ ORIGIN: Final[Point] = (ZERO, ZERO)
 
 SHOVEL: Final[Name] = "SHOVEL"
 TARGET: Final[Name] = "X"
+
 
 # Point operations
 

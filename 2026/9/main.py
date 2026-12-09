@@ -4,6 +4,7 @@ from typing import Literal
 
 # Domain types
 
+
 type Board = tuple[str, ...]
 type Position = tuple[int, int]
 type Direction = Literal["U", "D", "L", "R"]
@@ -15,6 +16,7 @@ type Graph = dict[Position, Edges]
 
 
 # Constants
+
 
 SHAPES: dict[str, Shape] = {
     "|": frozenset(("U", "D")),
