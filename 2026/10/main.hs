@@ -13,11 +13,11 @@ type Direction = (Int, Int)
 
 type State = [Pos]
 
-type Distance = Maybe Int
-
 type Distances = M.Map Pos Int
 
-type DistanceMatrix = [[Distance]]
+type DistanceMatrix = [[Maybe Int]]
+
+type DistanceTables = [Distances]
 
 data Region = Region
   { paths :: S.Set Pos,
@@ -58,11 +58,7 @@ parseInput = map parseRegion . splitRegions
 
 directions :: [Direction]
 directions =
-  [ (0, -1), -- U
-    (0, 1), -- D
-    (-1, 0), -- L
-    (1, 0) -- R
-  ]
+  [(0, -1), (0, 1), (-1, 0), (1, 0)]
 
 add :: Pos -> Direction -> Pos
 add (x, y) (dx, dy) = (x + dx, y + dy)
@@ -70,14 +66,12 @@ add (x, y) (dx, dy) = (x + dx, y + dy)
 neighbors :: Pos -> [Pos]
 neighbors p = map (add p) directions
 
--- Multi-source BFS
+-- BFS
 
-bfs :: S.Set Pos -> [Pos] -> Distances
-bfs walkable starts =
-  go (Q.fromList starts) initial
+bfs :: S.Set Pos -> Pos -> Distances
+bfs walkable start =
+  go (Q.singleton start) (M.singleton start 0)
   where
-    initial = M.fromList [(p, 0) | p <- starts]
-
     go queue dist =
       case Q.viewl queue of
         Q.EmptyL -> dist
@@ -101,28 +95,28 @@ bfs walkable starts =
                 rest Q.>< Q.fromList next
            in go queue' dist'
 
--- Common solution combinator
+-- Precomputed distance tables
 
-solve :: (Region -> Maybe Int) -> [Region] -> Maybe Integer
-solve solveRegion =
-  fmap (product . map toInteger)
-    . traverse solveRegion
+distanceTables :: Region -> DistanceTables
+distanceTables region =
+  map (bfs (paths region)) (S.toList (shelters region))
 
--- Part 1: Minimum-cost assignment
-
-distanceMatrix :: Region -> DistanceMatrix
-distanceMatrix region =
-  [ map (`M.lookup` distances) targets
-  | robot <- robots region,
-    let distances = bfs (paths region) [robot]
+distanceMatrix :: DistanceTables -> State -> DistanceMatrix
+distanceMatrix tables state =
+  [ map (M.lookup p) tables
+  | p <- state
   ]
-  where
-    targets = S.toList (shelters region)
 
--- Bitmask DP
+-- Generalized minimum-cost assignment
+--
+-- (+) : minimum total distance
+-- max : minimum bottleneck distance
 
-minAssignment :: DistanceMatrix -> Maybe Int
-minAssignment =
+minAssignment ::
+  (Int -> Int -> Int) ->
+  DistanceMatrix ->
+  Maybe Int
+minAssignment combine =
   minimumMaybe . M.elems . foldl' step initial
   where
     initial :: M.Map Integer Int
@@ -131,7 +125,7 @@ minAssignment =
     step dp row =
       M.fromListWith
         min
-        [ (setBit mask j, cost + d)
+        [ (setBit mask j, combine cost d)
         | (mask, cost) <- M.toList dp,
           (j, Just d) <- zip [0 ..] row,
           not (testBit mask j)
@@ -140,10 +134,15 @@ minAssignment =
     minimumMaybe [] = Nothing
     minimumMaybe xs = Just (minimum xs)
 
-part1 :: [Region] -> Maybe Integer
-part1 = solve (minAssignment . distanceMatrix)
+assignment ::
+  (Int -> Int -> Int) ->
+  DistanceTables ->
+  State ->
+  Maybe Int
+assignment combine tables =
+  minAssignment combine . distanceMatrix tables
 
--- Part 2: Broadcast movement
+-- Broadcast movement
 
 broadcast :: Region -> Direction -> State -> State
 broadcast region dir@(dx, dy) =
@@ -180,78 +179,85 @@ isGoal :: Region -> State -> Bool
 isGoal region =
   all (`S.member` shelters region)
 
--- Distance to the nearest shelter
+-- Generic A* search
 
-shelterDistances :: Region -> Distances
-shelterDistances region =
-  bfs (paths region) (S.toList (shelters region))
-
--- Admissible and consistent A* heuristic
-
-heuristic :: Distances -> State -> Maybe Int
-heuristic dist =
-  fmap (maximum . (0 :))
-    . traverse (`M.lookup` dist)
-
--- A* search
-
-type Entry = (Int, Int, State)
-
-type Frontier = S.Set Entry
-
-type Costs = M.Map State Int
-
-aStar :: Region -> Maybe Int
-aStar region = do
-  h <- heuristic dist start
+aStar ::
+  (State -> [State]) ->
+  (State -> Maybe Int) ->
+  (State -> Bool) ->
+  State ->
+  Maybe Int
+aStar next heuristic goal start = do
+  h <- heuristic start
   search
     (S.singleton (h, 0, start))
     (M.singleton start 0)
   where
-    start = robots region
-    dist = shelterDistances region
-
-    search :: Frontier -> Costs -> Maybe Int
     search frontier costs =
       case S.minView frontier of
         Nothing -> Nothing
         Just ((_, g, state), rest)
           | M.lookup state costs /= Just g ->
               search rest costs
-          | isGoal region state ->
+          | goal state ->
               Just g
           | otherwise ->
               let (frontier', costs') =
                     foldl'
                       (relax (g + 1))
                       (rest, costs)
-                      (successors region state)
+                      (next state)
                in search frontier' costs'
 
-    relax ::
-      Int ->
-      (Frontier, Costs) ->
-      State ->
-      (Frontier, Costs)
     relax g acc@(frontier, costs) state =
       case M.lookup state costs of
         Just old | old <= g -> acc
         _ ->
-          case heuristic dist state of
+          case heuristic state of
             Nothing -> acc
             Just h ->
               ( S.insert (g + h, g, state) frontier,
                 M.insert state g costs
               )
 
-part2 :: [Region] -> Maybe Integer
-part2 = solve aStar
+-- Shared preprocessing
+
+type PreparedRegion = (Region, DistanceTables)
+
+prepare :: Region -> PreparedRegion
+prepare region = (region, distanceTables region)
+
+-- Common solution combinator
+
+solve ::
+  (PreparedRegion -> Maybe Int) ->
+  [PreparedRegion] ->
+  Maybe Integer
+solve solveRegion =
+  fmap (product . map toInteger)
+    . traverse solveRegion
+
+-- Part 1: Min-plus assignment
+
+part1 :: [PreparedRegion] -> Maybe Integer
+part1 = solve $ \(region, tables) ->
+  assignment (+) tables (robots region)
+
+-- Part 2: A* with min-max assignment heuristic
+
+part2 :: [PreparedRegion] -> Maybe Integer
+part2 = solve $ \(region, tables) ->
+  aStar
+    (successors region)
+    (assignment max tables)
+    (isGoal region)
+    (robots region)
 
 -- Main
 
 main :: IO ()
 main = do
-  regions <- parseInput <$> readFile "input.txt"
+  regions <- map prepare . parseInput <$> readFile "input.txt"
 
   putStrLn $ "Part 1: " ++ showResult (part1 regions)
   putStrLn $ "Part 2: " ++ showResult (part2 regions)
